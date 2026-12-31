@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocoyiLive DJ — Overlay</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { background:transparent; overflow:hidden;
+    font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif; }
+  #panel {
+    position:fixed; width:min(430px,92vw);
+    background:rgba(20,12,38,var(--opacity,.88));
+    border:2px solid rgba(254,44,85,.55);
+    border-radius:30px; padding:18px 18px 14px; color:#fff;
+    box-shadow:0 10px 34px rgba(0,0,0,.45);
+  }
+  body[data-pos="tl"] #panel { top:18px; left:18px; }
+  body[data-pos="tr"] #panel { top:18px; right:18px; }
+  body[data-pos="bl"] #panel { bottom:18px; left:18px; }
+  body[data-pos="br"] #panel { bottom:18px; right:18px; }
+  #command {
+    color:#25f4ee; font-weight:900; letter-spacing:.2px;
+    font-size:29px; line-height:1.16; text-wrap:balance;
+  }
+  #command .cmd { color:#fff; background:#fe2c55; border-radius:12px;
+    padding:1px 10px 3px; white-space:nowrap; }
+  #queue { margin-top:14px; display:flex; flex-direction:column; gap:10px; }
+  .row { display:flex; align-items:center; gap:12px; border-radius:20px;
+    padding:7px 9px; }
+  .row.now { background:rgba(37,244,238,.18);
+    outline:2px solid rgba(37,244,238,.55); }
+  .cover { width:58px; height:58px; border-radius:15px; object-fit:cover;
+    background:#3a2666; flex:0 0 auto; }
+  .meta { min-width:0; flex:1; }
+  .title { font-size:21px; font-weight:850; line-height:1.15;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sub { font-size:16px; color:#e6dcfa; margin-top:3px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge { font-size:13px; font-weight:900; color:#00332f;
+    background:#25f4ee; border-radius:999px; padding:4px 10px;
+    flex:0 0 auto; text-transform:uppercase; letter-spacing:.6px; }
+  .badge.wait { background:#ffc24b; color:#3a2a00; }
+  #empty { margin-top:12px; font-size:19px; line-height:1.35;
+    color:#e6dcfa; font-weight:650; }
+  #more { margin-top:10px; color:#ffc24b; font-weight:850; font-size:16px; }
+  body.compact #panel { width:min(330px,88vw); padding:14px 14px 11px;
+    border-radius:26px; }
+  body.compact #command { font-size:22px; }
+  body.compact .cover { width:44px; height:44px; border-radius:12px; }
+  body.compact .title { font-size:17px; }
+  body.compact .sub { font-size:14px; }
+  body.compact #empty { font-size:16px; }
+</style>
+</head>
+<body>
+  <main id="panel" aria-label="Cola de canciones del live">
+    <div id="command">Pide tu canción: <span class="cmd">!play canción - artista</span></div>
+    <section id="queue"></section>
+    <div id="empty">Sin pedidos todavía. Escribe <b>!play canción - artista</b> en el chat</div>
+    <div id="more" hidden></div>
+  </main>
+<script>
+"use strict";
+// Overlay web de estudio pa' Streamlabs (solo se ve en el stream).
+// Parámetros: ?compact=1&max=3&pos=tl|tr|bl|br&opacity=0.85
+const SUPABASE_URL = "https://coqpjfcnrnjmwsdipqix.supabase.co";
+const SUPABASE_KEY = "sb_publishable_8AW3uLxeafmVbXTo_vq9-Q_DkL3Xir2"; // llave pública/publishable
+const CHANNEL = "tiktok-live-18464ec2";
+
+const params = new URLSearchParams(location.search);
+const compact = params.get("compact") === "1";
+const maxItems = Math.min(6, Math.max(1,
+  parseInt(params.get("max") || (compact ? "3" : "6"), 10) || 6));
+const pos = ["tl","tr","bl","br"].includes(params.get("pos"))
+  ? params.get("pos") : "tl";
+const opacity = Math.min(1, Math.max(0.3,
+  parseFloat(params.get("opacity") || "0.88") || 0.88));
+document.body.dataset.pos = pos;
+document.body.classList.toggle("compact", compact);
+document.documentElement.style.setProperty("--opacity", String(opacity));
+
+const queueEl = document.getElementById("queue");
+const emptyEl = document.getElementById("empty");
+const moreEl = document.getElementById("more");
+let items = [];
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
+
+function render() {
+  const visible = items.slice(0, maxItems);
+  queueEl.innerHTML = visible.map((item, i) => {
+    const now = item.status === "sonando" || i === 0 && item.status === "descargando";
+    const badge = now ? "Sonando"
+      : item.status === "descargando" ? "Descargando" : "En cola";
+    const sub = [item.artist, item.requested_by ? "pidió " + item.requested_by : ""]
+      .filter(Boolean).join(" · ");
+    return `<article class="row${now ? " now" : ""}">
+      ${item.thumbnail ? `<img class="cover" src="${esc(item.thumbnail)}" alt="">`
+                       : `<div class="cover"></div>`}
+      <div class="meta">
+        <div class="title">${esc(item.title || "Canción")}</div>
+        <div class="sub">${esc(sub)}</div>
+      </div>
+      <div class="badge${now ? "" : " wait"}">${badge}</div>
+    </article>`;
+  }).join("");
+  emptyEl.hidden = items.length > 0;
+  const extra = items.length - visible.length;
+  moreEl.hidden = extra <= 0;
+  if (extra > 0) moreEl.textContent = `+${extra} más en cola`;
+}
+
+function applyQueueState(payload) {
+  if (!payload || !Array.isArray(payload.items)) return;
+  items = payload.items.slice(0, 6).map(item => ({
+    title: item.title || "",
+    artist: item.artist || "",
+    thumbnail: item.thumbnail || "",
+    requested_by: item.requested_by || "",
+    status: item.status || "en_cola",
+  }));
+  render();
+}
+
+// Respaldo: pedido directo mientras la app resuelve/descarga.
+function applySongRequest(payload) {
+  if (!payload || !payload.query) return;
+  const provisional = {
+    title: payload.query, artist: "", thumbnail: "",
+    requested_by: payload.nickname || payload.requested_by || "",
+    status: "buscando",
+  };
+  if (!items.some(i => i.title === provisional.title &&
+      i.requested_by === provisional.requested_by)) {
+    items = [...items, provisional].slice(0, 6);
+    render();
+  }
+}
+
+let ref = 0;
+let reconnectMs = 2000;
+function connect() {
+  const host = SUPABASE_URL.replace(/^https?:\/\//, "");
+  const ws = new WebSocket(
+    `wss://${host}/realtime/v1/websocket?apikey=${SUPABASE_KEY}&vsn=1.0.0`);
+  let heartbeat = null;
+  ws.onopen = () => {
+    reconnectMs = 2000;
+    ws.send(JSON.stringify({
+      topic: "realtime:" + CHANNEL,
+      event: "phx_join",
+      payload: { config: {
+        broadcast: { ack: false, self: false },
+        presence: { key: "" },
+        postgres_changes: [],
+        private: false,
+      }},
+      ref: String(++ref),
+    }));
+    heartbeat = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          topic: "phoenix", event: "heartbeat",
+          payload: {}, ref: String(++ref),
+        }));
+      }
+    }, 25000);
+  };
+  ws.onmessage = (event) => {
+    let root;
+    try { root = JSON.parse(event.data); } catch { return; }
+    if (root.event !== "broadcast" || !root.payload) return;
+    const name = root.payload.event;
+    let data = root.payload.payload || root.payload;
+    if (data && data.payload && (data.payload.items || data.payload.query)) {
+      data = data.payload;
+    }
+    if (name === "queue_state") applyQueueState(data);
+    else if (name === "song_request") applySongRequest(data);
+  };
+  ws.onclose = () => {
+    if (heartbeat) clearInterval(heartbeat);
+    setTimeout(connect, reconnectMs);
+    reconnectMs = Math.min(reconnectMs * 2, 30000);
+  };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+}
+render();
+connect();
+// Gancho de prueba local: window.__pocoyiTestQueueState(payload)
+window.__pocoyiTestQueueState = applyQueueState;
+</script>
+</body>
+</html>
